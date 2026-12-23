@@ -20,16 +20,7 @@ const TOOLS: Array<{ id: ToolId; label: string; icon: typeof Minus }> = [
   { id: "circle", label: "Ball", icon: Circle },
 ];
 
-export function DrawTools({
-  tool,
-  color,
-  canEdit,
-  hint,
-  onTool,
-  onColor,
-  onUndo,
-  onClear,
-}: Props) {
+export function DrawTools({ tool, color, canEdit, hint, onTool, onColor, onUndo, onClear }: Props) {
   return (
     <div className="space-y-3 border-b border-border bg-surface px-4 py-4">
       <div className="flex items-center justify-between">

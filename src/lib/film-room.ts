@@ -62,6 +62,23 @@ export function formatTime(seconds: number) {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
 }
 
+/** The frame on screen at a given time. The small epsilon absorbs float error at frame edges. */
+export function frameAt(time: number, fps: number) {
+  if (!Number.isFinite(time) || time <= 0) return 0;
+  return Math.floor(time * fps + 1e-3);
+}
+
+/**
+ * Where to seek to land on the next or previous frame. Aims at the middle of the
+ * frame: seeking to its exact edge can show the frame before it.
+ */
+export function stepTime(time: number, dir: -1 | 1, fps: number, duration: number) {
+  const last = duration > 0 ? Math.max(0, Math.ceil(duration * fps - 1e-3) - 1) : Infinity;
+  const target = Math.min(last, Math.max(0, frameAt(time, fps) + dir));
+  const middle = (target + 0.5) / fps;
+  return duration > 0 ? Math.min(middle, duration) : middle;
+}
+
 export function angleAt(a: Point, b: Point, c: Point) {
   const v1 = { x: a.x - b.x, y: a.y - b.y };
   const v2 = { x: c.x - b.x, y: c.y - b.y };
@@ -166,7 +183,6 @@ export function drawShapes(
     ctx.shadowBlur = 0;
     for (const p of s.points) dot(p, s.color);
   }
-
 }
 
 function shouldAnticlockwise(a1: number, a2: number) {
@@ -193,15 +209,29 @@ function roundRect(
   ctx.closePath();
 }
 
+type CaptureMeta = { phase: string; rep: number; note: string; time: number; frame: number };
+
+/** Height of the label banner above a frame that is vw x vh. */
+export function bannerHeight(vw: number, vh: number) {
+  return Math.round(Math.max(vw, vh) * 0.062);
+}
+
+/** The banner height inside a finished capture, which is the frame plus its banner. */
+export function bannerHeightOfCapture(width: number, height: number) {
+  // Landscape: the width alone sets the banner. Portrait: the height does, so undo the sum.
+  const landscape = bannerHeight(width, 0);
+  if (height - landscape <= width) return landscape;
+  let vh = Math.round(height / 1.062);
+  while (vh + bannerHeight(width, vh) > height) vh--;
+  while (vh + bannerHeight(width, vh) < height) vh++;
+  return height - vh;
+}
+
 /** Renders the paused video frame + shapes + banner to a PNG data URL. */
-export function renderCapture(
-  video: HTMLVideoElement,
-  shapes: Shape[],
-  meta: { phase: string; rep: number; note: string; time: number; frame: number },
-) {
+export function renderCapture(video: HTMLVideoElement, shapes: Shape[], meta: CaptureMeta) {
   const vw = video.videoWidth || 1280;
   const vh = video.videoHeight || 720;
-  const banner = Math.round(Math.max(vw, vh) * 0.062);
+  const banner = bannerHeight(vw, vh);
   const canvas = document.createElement("canvas");
   canvas.width = vw;
   canvas.height = vh + banner;
@@ -210,12 +240,45 @@ export function renderCapture(
   ctx.fillStyle = "#0b0e14";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(video, 0, banner, vw, vh);
+  drawBanner(ctx, canvas.width, banner, meta);
 
-  // Banner
+  ctx.save();
+  // Keep circles and lines near the top edge from running over the label.
+  ctx.beginPath();
+  ctx.rect(0, banner, vw, vh);
+  ctx.clip();
+  ctx.translate(0, banner);
+  drawShapes(ctx, shapes, null, vw, vh);
+  ctx.restore();
+
+  return canvas.toDataURL("image/png");
+}
+
+/** Repaints the label on a finished capture, so the picture matches its new name. */
+export async function relabelCapture(dataUrl: string, meta: CaptureMeta) {
+  const image = new Image();
+  image.src = dataUrl;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const ctx = canvas.getContext("2d")!;
+  ctx.drawImage(image, 0, 0);
+  drawBanner(ctx, canvas.width, bannerHeightOfCapture(canvas.width, canvas.height), meta);
+  return canvas.toDataURL("image/png");
+}
+
+function drawBanner(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  banner: number,
+  meta: CaptureMeta,
+) {
   ctx.fillStyle = "#0b0e14";
-  ctx.fillRect(0, 0, canvas.width, banner);
+  ctx.fillRect(0, 0, width, banner);
   ctx.fillStyle = "#c9f24a";
-  ctx.fillRect(0, banner - Math.max(2, banner * 0.035), canvas.width, Math.max(2, banner * 0.035));
+  const rule = Math.max(2, Math.round(banner * 0.035));
+  ctx.fillRect(0, banner - rule, width, rule);
 
   const pad = banner * 0.28;
   ctx.textBaseline = "middle";
@@ -232,7 +295,7 @@ export function renderCapture(
   ctx.font = `500 ${banner * 0.26}px ui-monospace, monospace`;
   const stamp = `${formatTime(meta.time)}  ·  f${meta.frame}`;
   ctx.textAlign = "right";
-  ctx.fillText(stamp, canvas.width - pad, banner * 0.42);
+  ctx.fillText(stamp, width - pad, banner * 0.42);
   ctx.textAlign = "left";
 
   if (meta.note.trim()) {
@@ -240,14 +303,6 @@ export function renderCapture(
     ctx.font = `400 ${banner * 0.26}px "Barlow", system-ui, sans-serif`;
     ctx.fillText(meta.note.trim().slice(0, 90), pad, banner * 0.78);
   }
-
-  const shapeCtx = ctx;
-  shapeCtx.save();
-  shapeCtx.translate(0, banner);
-  drawShapes(shapeCtx, shapes, null, vw, vh);
-  shapeCtx.restore();
-
-  return canvas.toDataURL("image/png");
 }
 
 export function captureFilename(c: Capture) {
@@ -257,10 +312,7 @@ export function captureFilename(c: Capture) {
 
 export function sortCaptures(list: Capture[]) {
   return [...list].sort(
-    (a, b) =>
-      a.rep - b.rep ||
-      PHASES.indexOf(a.phase) - PHASES.indexOf(b.phase) ||
-      a.time - b.time,
+    (a, b) => a.rep - b.rep || PHASES.indexOf(a.phase) - PHASES.indexOf(b.phase) || a.time - b.time,
   );
 }
 

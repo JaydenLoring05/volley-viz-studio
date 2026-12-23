@@ -57,8 +57,8 @@ export function YouTubeDialog({ open, onOpenChange, onSubmit }: Props) {
             className="h-14 bg-surface-raised text-base"
           />
           <p className="text-xs text-muted-foreground">
-            Plays inside Film Room, so you can step frames and draw on it. Capturing stills needs
-            an uploaded file.
+            Plays inside Film Room, so you can step frames and draw on it. Capturing stills needs an
+            uploaded file.
           </p>
         </div>
 
