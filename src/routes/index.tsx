@@ -16,8 +16,11 @@ import {
   captureFilename,
   dataUrlToBlob,
   formatTime,
+  frameAt,
+  relabelCapture,
   renderCapture,
   sortCaptures,
+  stepTime,
   type Capture,
   type MarkColorId,
   type Phase,
@@ -25,6 +28,7 @@ import {
   type Shape,
   type ToolId,
 } from "@/lib/film-room";
+import { loadCaptures, removeCapture, storeCapture } from "@/lib/capture-store";
 import { parseYouTubeId } from "@/lib/youtube";
 
 const UPLOAD_RATES = [0.1, 0.25, 0.5, 1];
@@ -91,12 +95,35 @@ function FilmRoom() {
   const [ytOpen, setYtOpen] = useState(false);
   const playerRef = useRef<YouTubePlayer | null>(null);
 
-  const frame = Math.round(time * fps);
+  const frame = frameAt(time, fps);
   const shapes = annotations.frame === frame ? annotations.shapes : [];
-  const pendingShape = pending.length
-    ? { tool, color: colorCss(color), points: pending }
-    : null;
+  const pendingShape = pending.length ? { tool, color: colorCss(color), points: pending } : null;
   const hasStage = mode === "youtube" ? !!ytId : !!src;
+
+  // Bring back captures from the last visit. They are stored on this device only.
+  useEffect(() => {
+    let cancelled = false;
+    loadCaptures()
+      .then((saved) => {
+        if (cancelled || !saved.length) return;
+        setCaptures((now) => {
+          const have = new Set(now.map((c) => c.id));
+          return [...saved.filter((c) => !have.has(c.id)), ...now];
+        });
+      })
+      .catch(() => {
+        /* private browsing: captures just last for this visit */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const keep = (capture: Capture) => {
+    storeCapture(capture).catch(() =>
+      toast.warning("Not saved for next time. Download it before you close this page."),
+    );
+  };
 
   // Drawings belong to a single frame — moving off it clears the overlay.
   useEffect(() => {
@@ -187,10 +214,7 @@ function FilmRoom() {
         if (!p) return;
         p.pauseVideo();
         setPlaying(false);
-        const next = Math.min(
-          Math.max(0, p.getCurrentTime() + dir / fps),
-          p.getDuration() || 0,
-        );
+        const next = stepTime(p.getCurrentTime(), dir, fps, p.getDuration() || 0);
         p.seekTo(next, true);
         setTime(next);
         return;
@@ -199,10 +223,7 @@ function FilmRoom() {
       if (!v) return;
       v.pause();
       setPlaying(false);
-      const next = Math.min(
-        Math.max(0, (Math.round(v.currentTime * fps) + dir) / fps),
-        v.duration || 0,
-      );
+      const next = stepTime(v.currentTime, dir, fps, v.duration || 0);
       v.currentTime = next;
       setTime(next);
     },
@@ -237,6 +258,11 @@ function FilmRoom() {
       return;
     }
     setLoadError(null);
+    // Let go of the local clip, or its name stays in the header.
+    if (src) URL.revokeObjectURL(src);
+    setSrc(null);
+    setFileName("");
+    setAspect(16 / 9);
     setMode("youtube");
     setYtId(id);
     setYtOpen(false);
@@ -334,10 +360,9 @@ function FilmRoom() {
     if (!video) return;
     try {
       const dataUrl = renderCapture(video, shapes, { ...v, time, frame });
-      setCaptures((prev) => [
-        ...prev,
-        { id: crypto.randomUUID(), dataUrl, ...v, time, frame },
-      ]);
+      const capture: Capture = { id: crypto.randomUUID(), dataUrl, ...v, time, frame };
+      setCaptures((prev) => [...prev, capture]);
+      keep(capture);
       setCaptureOpen(false);
       toast.success(`Captured ${v.phase} · rep ${v.rep}`);
     } catch {
@@ -345,10 +370,33 @@ function FilmRoom() {
     }
   };
 
-  const applyRelabel = (v: { phase: Phase; rep: number; note: string }) => {
-    setCaptures((prev) => prev.map((c) => (c.id === relabelId ? { ...c, ...v } : c)));
+  const applyRelabel = async (v: { phase: Phase; rep: number; note: string }) => {
+    if (!relabelTarget) return;
+    const target = relabelTarget;
     setRelabelId(null);
-    toast.success("Label updated");
+    try {
+      // The label is part of the picture, so the picture has to change too.
+      const dataUrl = await relabelCapture(target.dataUrl, { ...target, ...v });
+      const updated: Capture = { ...target, ...v, dataUrl };
+      setCaptures((prev) => prev.map((c) => (c.id === target.id ? updated : c)));
+      keep(updated);
+      toast.success("Label updated");
+    } catch {
+      toast.error("Couldn't update that label.");
+    }
+  };
+
+  const deleteCapture = (id: string) => {
+    setCaptures((prev) => prev.filter((c) => c.id !== id));
+    removeCapture(id).catch(() => {
+      toast.error("Couldn't delete it from this device. It may come back next time.");
+    });
+  };
+
+  const changeTool = (next: ToolId) => {
+    // A half-drawn angle must not turn into a broken line.
+    setPending([]);
+    setTool(next);
   };
 
   const share = async (c: Capture) => {
@@ -412,7 +460,7 @@ function FilmRoom() {
         <div className="flex shrink-0 items-center gap-2">
           <Button variant="outline" className="h-12 px-3" onClick={() => setYtOpen(true)}>
             <Youtube className="size-5" />
-            YouTube
+            <span className="sr-only sm:not-sr-only">YouTube</span>
           </Button>
           <Button variant="secondary" className="h-12 px-3" onClick={pickFile}>
             <Upload className="size-5" />
@@ -424,7 +472,11 @@ function FilmRoom() {
           type="file"
           accept="video/mp4,video/quicktime,.mp4,.mov,video/*"
           className="hidden"
-          onChange={(e) => handleFile(e.target.files?.[0])}
+          onChange={(e) => {
+            handleFile(e.target.files?.[0]);
+            // Otherwise picking the same clip again does nothing.
+            e.target.value = "";
+          }}
         />
       </header>
 
@@ -461,6 +513,11 @@ function FilmRoom() {
                 const v = videoRef.current;
                 if (v && v.paused) setTime(v.currentTime);
               }}
+              onPlay={() => setPlaying(true)}
+              onPause={() => {
+                setPlaying(false);
+                setTime(videoRef.current?.currentTime ?? 0);
+              }}
               onEnded={() => setPlaying(false)}
               onError={() =>
                 setLoadError("This browser can't play that file. Try an .mp4 (H.264) version.")
@@ -488,7 +545,7 @@ function FilmRoom() {
             color={color}
             canEdit={!playing}
             hint={hint}
-            onTool={setTool}
+            onTool={changeTool}
             onColor={setColor}
             onUndo={undo}
             onClear={clearDrawings}
@@ -534,7 +591,7 @@ function FilmRoom() {
         captures={captures}
         busy={zipping}
         onRelabel={(c) => setRelabelId(c.id)}
-        onDelete={(id) => setCaptures((prev) => prev.filter((c) => c.id !== id))}
+        onDelete={deleteCapture}
         onShare={share}
         onDownloadAll={downloadAll}
       />

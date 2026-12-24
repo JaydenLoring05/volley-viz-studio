@@ -61,6 +61,10 @@ function loadYouTubeApi(): Promise<Api> {
         if (!window.YT?.Player) reject(new Error("YouTube took too long to load."));
       }, 15000);
     });
+    // Forget a failed load, so trying again after a bad connection works.
+    apiPromise.catch(() => {
+      apiPromise = null;
+    });
   }
   return apiPromise;
 }

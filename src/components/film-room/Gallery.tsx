@@ -11,14 +11,7 @@ type Props = {
   busy: boolean;
 };
 
-export function Gallery({
-  captures,
-  onRelabel,
-  onDelete,
-  onShare,
-  onDownloadAll,
-  busy,
-}: Props) {
+export function Gallery({ captures, onRelabel, onDelete, onShare, onDownloadAll, busy }: Props) {
   const sorted = sortCaptures(captures);
 
   return (
@@ -27,7 +20,7 @@ export function Gallery({
         <div>
           <h2 className="text-2xl uppercase">Gallery</h2>
           <p className="text-xs text-muted-foreground">
-            {captures.length} capture{captures.length === 1 ? "" : "s"} · sorted by rep, then phase
+            {captures.length} capture{captures.length === 1 ? "" : "s"} · saved on this device
           </p>
         </div>
         <Button
@@ -55,9 +48,7 @@ export function Gallery({
                   <span className="font-display text-lg uppercase">
                     Rep {String(c.rep).padStart(2, "0")} · {c.phase}
                   </span>
-                  <span className="tabnum text-xs text-muted-foreground">
-                    {formatTime(c.time)}
-                  </span>
+                  <span className="tabnum text-xs text-muted-foreground">{formatTime(c.time)}</span>
                 </div>
                 {c.note ? <p className="text-sm text-muted-foreground">{c.note}</p> : null}
                 <p className="tabnum text-[11px] text-muted-foreground">{captureFilename(c)}</p>

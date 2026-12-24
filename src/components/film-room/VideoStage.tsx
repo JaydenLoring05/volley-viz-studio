@@ -12,6 +12,8 @@ type Props = {
   onAddPoint: (p: Point) => void;
   onLoaded: () => void;
   onTimeUpdate: () => void;
+  onPlay: () => void;
+  onPause: () => void;
   onEnded: () => void;
   onError: () => void;
 };
@@ -26,6 +28,8 @@ export function VideoStage({
   onAddPoint,
   onLoaded,
   onTimeUpdate,
+  onPlay,
+  onPause,
   onEnded,
   onError,
 }: Props) {
@@ -60,6 +64,8 @@ export function VideoStage({
             onLoadedMetadata={onLoaded}
             onTimeUpdate={onTimeUpdate}
             onSeeked={onTimeUpdate}
+            onPlay={onPlay}
+            onPause={onPause}
             onEnded={onEnded}
             onError={onError}
           />
